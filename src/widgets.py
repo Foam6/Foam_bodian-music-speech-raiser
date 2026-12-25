@@ -214,18 +214,31 @@ class LyricWindow(QWidget):
             else:
                 self.update()
 
-    TRANSITION_MS = 300          # 正常语速下的切句动画时长
-    MIN_TRANSITION_MS = 90       # 歌词连得很紧时的最短动画，保证能迅速切到下一句不拖影
+    TRANSITION_MS = 300          # 默认切句动画时长（可在设置页调整）
+    MIN_TRANSITION_MS = 90       # 快节奏时的最短动画，保证迅速切句不拖影
     FAST_RATIO = 0.40            # 快节奏时动画最多占该句停留时间的比例
+    MIN_SETTING_MS = 50
+    MAX_SETTING_MS = 1000
+
+    def _base_transition_ms(self) -> int:
+        """读取用户设置的切句基础时长（50~1000ms，默认 300ms）。"""
+        try:
+            v = int(round(float(self.cfg.get("transition_ms", self.TRANSITION_MS))))
+        except (TypeError, ValueError):
+            v = self.TRANSITION_MS
+        return max(self.MIN_SETTING_MS, min(self.MAX_SETTING_MS, v))
 
     def _choose_transition_ms(self, now: float, line_span: float | None) -> int:
         """按当前句的停留时间自适应切换速度：句间越快，动画越短。
 
-        默认 300ms；若这一句只停留几百毫秒（快歌/Rap/紧接句），把动画缩短到
-        该句时长的约 45%（90~300ms），保证下一句到来前动画已经结束，不堆叠卡顿。
+        基础时长由用户在设置页「切句时长」中调整（50~1000ms，默认 300ms）；
+        若这一句只停留几百毫秒（快歌/Rap/紧接句），把动画缩短到该句时长的约 40%，
+        最短 90ms（用户设置小于 90ms 时按下限设置值），保证下一句到来前动画已经结束。
         另外若上一段动画还没播完下一句就来了，或者相邻两次切句间隔很短，也会强制加速。
         """
-        dur = float(self.TRANSITION_MS)
+        base = self._base_transition_ms()
+        min_dur = float(min(self.MIN_TRANSITION_MS, base))
+        dur = float(base)
         if line_span is not None and line_span > 0.08:
             dur = min(dur, line_span * 1000.0 * self.FAST_RATIO)
 
@@ -240,11 +253,13 @@ class LyricWindow(QWidget):
             if 0.03 < gap < 0.6:          # 实际切句间隔也很短
                 dur = min(dur, gap * 1000.0 * self.FAST_RATIO)
         if in_flight:                      # 上一句动画被新一句打断：进一步压缩
-            dur = min(dur, max(self.MIN_TRANSITION_MS, dur * 0.8))
-        return int(round(max(self.MIN_TRANSITION_MS, min(self.TRANSITION_MS, dur))))
+            dur = min(dur, max(min_dur, dur * 0.8))
+        return int(round(max(min_dur, min(float(base), dur))))
 
     def _play_line_anim(self, duration_ms: int | None = None) -> None:
-        dur = int(duration_ms or self.TRANSITION_MS)
+        base = self._base_transition_ms()
+        dur = base if duration_ms is None else int(duration_ms)
+        dur = max(1, dur)
         a = self._anim_obj
         if a is None:
             # 只建一个动画对象反复复用，避免快节奏切句时频繁创建/销毁对象造成卡顿

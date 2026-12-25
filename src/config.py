@@ -41,6 +41,7 @@ DEFAULT_CONFIG: dict = {
     "bg_alpha": 0,          # 0 = 纯文字模式：卡片底板/投影/进度条全部透明，只显示歌词
     "window_opacity": 100,
     "width": 780,
+    "transition_ms": 300,   # 上下句切换动画时长（普通语速；快节奏句仍会自动缩短）
     "show_next": True,
     "show_progress": True,
     "delay": 0.0,
@@ -59,6 +60,7 @@ LIMITS = {
     "bg_alpha": (0, 100),
     "window_opacity": (30, 100),
     "width": (420, 1500),
+    "transition_ms": (50, 1000),
     "delay": (-2.0, 2.0),
 }
 

@@ -23,7 +23,7 @@
 
 - **纯文字悬浮歌词**：默认 `bg_alpha=0`，背景、投影、进度条全部透明，只显示歌词。
 - **当前句 + 下一句**：默认字号 38，下一句为当前句的 50%；双语时外语在上、中文在下，中文副行约占 64%，下一句副行约占 78%。
-- **自适应切句动画**：普通切换 300ms（上滑淡出 → 放大升位 → 淡入）；句间节奏很密时按句长 40% 自动缩短至 120–240ms，最短 90ms。换歌柔和淡入。
+- **自适应可调切句动画**：普通切换默认 300ms（上滑淡出 → 放大升位 → 淡入），可在设置页「切句时长」中调整为 50–1000ms；句间节奏很密时仍会按句长 40% 自动缩短，最短 90ms。换歌柔和淡入。
 - **逐字变速扫光**：按酷我 `lrcx=1` 逐字时间轴（`[kuwo:xyz]` 换算）随真实语速非匀速推进，字边界按像素对齐；没有逐字时间轴时才用匀速兜底。
 - **歌词同步与兜底**：优先读取 UIA 进度；波点窗口最小化/隐藏导致 UIA 数值冻结时，停用 UIA 采样，改用日志时间戳 + 本地时钟平滑推算，不回跳；读不到进度条时也能按日志时钟同步。
 - **歌词过滤**：过滤片头制作名单和宣传语，同时保留正文中与歌名同名的短句（例如《董小姐》里的“董小姐”）。
@@ -45,6 +45,7 @@
   - **背景不透明度**：`0–100%`（默认 `0%`）。调到 `0%` 就是「纯文字模式」，卡片底板、投影和进度条全部透明，桌面上只剩歌词；
   - **窗口不透明度**：`30–100%`（默认 `100%`），控制整个歌词窗口的透明度；
   - **卡片宽度**：`420–1500 px`（默认 `780 px`，步进 `10 px`）；
+  - **切句时长**：`50–1000 ms`（默认 `300 ms`，步进 `10 ms`），控制普通语速下上下句切换动画的基础时长；快歌或紧接句仍会自动按句长缩短，最短 `90 ms`（若设置值低于 `90 ms` 则按设置值）；
   - **显示下一句**（默认开启）：在主歌词下方显示下一句预览；
   - **显示底部进度条**（默认开启）：背景不透明度不低于 `2%` 时才会绘制；
   - **无音乐时自动隐藏**（默认关闭）：波点没有播放时自动收起歌词。
@@ -55,7 +56,7 @@
   - **启动时自动打开波点音乐**：歌词程序启动时自动拉起波点音乐；勾选这一项时会同时开启开机自启，保证开机后能联动打开波点；
   - **打开波点音乐时启动，关闭时自动退出**（默认开启）：由后台的 `波点歌词守护.exe` 负责——每 0.5 秒检查 `bodian_pc.exe`，波点启动时拉起歌词，波点退出时关闭歌词并清空临时缓存；取消勾选会停用守护进程并移除守护启动项。
 
-底部按钮：「恢复默认」会重置全部配置和歌词位置（霜白主题、背景不透明度 `0%`、字号 `38`、延迟 `0.0 s`、跟随波点启停开启）；「完成」关闭设置窗口。
+底部按钮：「恢复默认」会重置全部配置和歌词位置（霜白主题、背景不透明度 `0%`、字号 `38`、切句时长 `300 ms`、延迟 `0.0 s`、跟随波点启停开启）；「完成」关闭设置窗口。
 
 ## 快捷键
 
@@ -70,7 +71,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `release/波点桌面歌词_windows_x64.zip` | 可直接运行的发布包（含主程序、守护程序、使用说明和源码） |
+| [`Releases`](https://github.com/Foam6/Foam_bodian-music-speech-raiser/releases/latest) | 最新 Windows 发布包 `BodianDesktopLyrics-windows-x64.zip`（含主程序、守护程序、使用说明和源码） |
 | `src/main.py` | 桌面歌词主程序入口 |
 | `src/widgets.py` | 歌词窗口绘制、扫光与切句动画 |
 | `src/tracker.py` | 波点播放状态、日志与进度推算 |
@@ -91,6 +92,6 @@ python src/main.py
 构建单文件程序：
 
 ```powershell
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name 波点桌面歌词 --icon src/assets/icon.ico --add-data "src/assets;assets" src/main.py
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name 波点歌词守护 --icon src/assets/icon.ico src/watchdog.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name 波点桌面歌词 --icon src/assets/icon.ico --add-data "src/assets;assets" --paths src --exclude-module PyQt6.QtWebEngineCore --exclude-module PyQt6.QtQml --exclude-module PyQt6.QtQuick --exclude-module tkinter --exclude-module unittest --exclude-module pydoc --exclude-module numpy --exclude-module PIL --exclude-module psutil --exclude-module yaml --exclude-module multiprocessing src/main.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name 波点歌词守护 --icon src/assets/icon.ico --paths src --exclude-module PyQt6.QtWebEngineCore --exclude-module PyQt6.QtQml --exclude-module PyQt6.QtQuick --exclude-module tkinter --exclude-module unittest --exclude-module pydoc --exclude-module numpy --exclude-module PIL --exclude-module psutil --exclude-module yaml --exclude-module multiprocessing src/watchdog.py
 ```

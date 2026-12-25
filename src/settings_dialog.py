@@ -156,6 +156,8 @@ class SettingsDialog(QDialog):
                                                     lambda v: self._set(window_opacity=int(v)))
         self.sl_width, self.lb_width = self._slider_row(lay, "卡片宽度", 420, 1500, " px", step=10,
                                                          on_change=lambda v: self._set(width=int(v)))
+        self.sl_trans, self.lb_trans = self._slider_row(lay, "切句时长", 50, 1000, " ms", step=10,
+                                                         on_change=lambda v: self._set(transition_ms=int(v)))
         row = QHBoxLayout()
         row.setSpacing(18)
         self.cb_next = QCheckBox("显示下一句")
@@ -173,6 +175,10 @@ class SettingsDialog(QDialog):
         hint_bg.setObjectName("hint")
         hint_bg.setWordWrap(True)
         lay.addWidget(hint_bg)
+        hint_trans = QLabel("切句时长控制普通语速下的上下句切换动画（默认 300 ms）；快歌或紧接句仍会自动缩短，最短 90 ms。")
+        hint_trans.setObjectName("hint")
+        hint_trans.setWordWrap(True)
+        lay.addWidget(hint_trans)
         root.addWidget(sec)
 
         # ---------- 歌词同步 ----------
@@ -407,6 +413,8 @@ class SettingsDialog(QDialog):
             self.lb_win.setText(f"{int(cfg.get('window_opacity', 100))}%")
             self.sl_width.setValue(int(cfg.get("width", 780)))
             self.lb_width.setText(f"{int(cfg.get('width', 780))} px")
+            self.sl_trans.setValue(int(cfg.get("transition_ms", 300)))
+            self.lb_trans.setText(f"{int(cfg.get('transition_ms', 300))} ms")
             self.cb_next.setChecked(bool(cfg.get("show_next", True)))
             self.cb_bar.setChecked(bool(cfg.get("show_progress", True)))
             self.cb_auto.setChecked(bool(cfg.get("auto_hide_idle", False)))
