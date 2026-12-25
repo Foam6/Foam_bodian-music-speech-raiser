@@ -8,10 +8,10 @@
 
 ## 下载使用
 
-> **一键下载：** [`波点桌面歌词_windows_x64.zip`（Windows x64，约 43.1 MB）](https://github.com/Foam6/Foam_bodian-music-speech-raiser/releases/latest/download/%E6%B3%A2%E7%82%B9%E6%A1%8C%E9%9D%A2%E6%AD%8C%E8%AF%8D_windows_x64.zip) · [查看 Releases 发行版](https://github.com/Foam6/Foam_bodian-music-speech-raiser/releases/latest)
+> **一键下载：** [`BodianDesktopLyrics-windows-x64.zip`（Windows x64，约 43.1 MB）](https://github.com/Foam6/Foam_bodian-music-speech-raiser/releases/latest/download/BodianDesktopLyrics-windows-x64.zip) · [查看 Releases 发行版](https://github.com/Foam6/Foam_bodian-music-speech-raiser/releases/latest)
 
 1. 点击上方链接下载发布包（始终指向最新发行版；也可以在 [Releases](https://github.com/Foam6/Foam_bodian-music-speech-raiser/releases) 页面手动选择版本）。
-2. 解压到任意文件夹（例如 `D:\豆包\波点桌面歌词`）。
+2. 解压到任意文件夹（例如 `D:\豆包\波点桌面歌词`）；压缩包内是 `波点桌面歌词/` 文件夹。
 3. 确认波点音乐安装在默认路径 `F:\bodian\bodian_pc.exe`；如果路径不同，可在 `%APPDATA%\BodianLyrics\config.json` 中修改 `bodian_exe`。
 4. 双击 `波点桌面歌词.exe` 启动。`波点歌词守护.exe` 会按「跟随波点启停」设置自动协同工作。
 
