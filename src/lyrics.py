@@ -29,7 +29,7 @@ _KUWO_HDR_RE = re.compile(r"(?m)^[ \t]*\[kuwo:[ \t]*([0-7]+)")
 
 
 class LyricLine:
-    __slots__ = ("t", "text", "sub", "end", "marks")
+    __slots__ = ("t", "text", "sub", "end", "marks", "offset")
 
     def __init__(self, t: float, text: str, sub: str = ""):
         self.t = float(t)
@@ -39,10 +39,16 @@ class LyricLine:
         # 逐字/逐词时间轴：[(起始字符下标, 结束字符下标, 开始秒, 结束秒)]，相对本句开始时间
         # 无逐字时间轴的歌词（lxclib/普通 LRC）为 None，按原来的匀速扫光兜底
         self.marks: list[tuple[int, int, float, float]] | None = None
+        self.offset: float = 0.0  # 本句手动延迟修正（秒，正数=这一句晚出现）
+
+    @property
+    def start(self) -> float:
+        """本句实际出现时间（含本句延迟修正）。"""
+        return self.t + self.offset
 
     def sweep_at(self, pos: float) -> float:
         """按实际逐字时间计算扫光比例（0..1）；没有逐字时间轴时退回匀速估算"""
-        rel = pos - self.t
+        rel = pos - self.start
         marks = self.marks
         if marks and self.text:
             total = float(len(self.text))
@@ -63,13 +69,28 @@ class LyricLine:
         return max(0.0, min(1.0, rel / span))
 
 
+def line_key_for(lines: list["LyricLine"], idx: int) -> str:
+    """为某一句生成稳定的配置键：同句文本的第几次出现 + 文本本身。
+
+    用出现次数而不是行号，歌词源增删行或重复副歌时也能把修正对回正确的那一句。
+    """
+    if not lines or idx < 0 or idx >= len(lines):
+        return ""
+    txt = (lines[idx].text or "").strip()
+    occ = 0
+    for j in range(idx):
+        if (lines[j].text or "").strip() == txt:
+            occ += 1
+    return f"{occ}|{txt}"
+
+
 class Lyrics:
     """解析后的歌词及时间轴"""
 
     def __init__(self, lines: list[LyricLine], source: str = ""):
         self.lines = lines
         self.source = source
-        self.times = [ln.t for ln in lines]
+        self.times = [ln.start for ln in lines]
 
     def __len__(self) -> int:
         return len(self.lines)
@@ -77,6 +98,30 @@ class Lyrics:
     def index_at(self, pos: float) -> int:
         """返回当前位置对应的歌词行号；早于第一句返回 -1"""
         return bisect.bisect_right(self.times, pos) - 1
+
+    def apply_offsets(self, offsets: dict | None, limit: float = 2.0) -> None:
+        """应用按句保存的延迟修正（秒；正数把该句往后推）。
+
+        保持每句的出现时间单调递增（至少间隔 0.05 秒），避免两句被调得互相重叠。
+        """
+        offs = offsets if isinstance(offsets, dict) else {}
+        prev_eff = None
+        for i, ln in enumerate(self.lines):
+            key = line_key_for(self.lines, i)
+            try:
+                off = float(offs.get(key, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                off = 0.0
+            off = max(-limit, min(limit, round(off, 2)))
+            eff = max(0.0, ln.t + off)
+            if prev_eff is not None and eff < prev_eff + 0.05:
+                eff = prev_eff + 0.05
+            old_off = ln.offset
+            new_off = eff - ln.t
+            ln.end = max(ln.t + 0.3, ln.end + (new_off - old_off))
+            ln.offset = new_off
+            self.times[i] = eff
+            prev_eff = eff
 
 
 def _eff_len(text: str) -> float:

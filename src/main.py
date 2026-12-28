@@ -25,18 +25,23 @@ from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 
 from config import (
     APP_TITLE, APP_LOG_PATH, ensure_dirs, load_config, save_config,
-    apply_theme, reset_defaults, _clamp, LIMITS,
+    apply_theme, reset_defaults, _clamp, LIMITS, LINE_DELAY_LIMIT,
 )
-from lyrics import fetch_lyrics, FetchResult, Lyrics, clear_lyric_cache, delete_cached_lyrics
+from lyrics import (
+    fetch_lyrics, FetchResult, Lyrics, clear_lyric_cache, delete_cached_lyrics,
+    line_key_for,
+)
 from procutil import (
     find_pids as find_proc_pids, is_running as proc_running,
     process_image_path, terminate_pids,
 )
 from tracker import Tracker, LogWatcher, UiaWatcher
+from audiodev import is_bluetooth_output
 from widgets import LyricWindow, SHADOW, PAD_TOP, PAD_BOTTOM, BAR_SPACE
 from settings_dialog import SettingsDialog
 
 SERVER_NAME = "BodianDesktopLyrics_v1"
+BT_OUTPUT_DELAY = 0.22   # 秒：蓝牙 A2DP 输出延迟自动补偿
 
 logger = logging.getLogger("bodianlyrics")
 
@@ -52,6 +57,8 @@ HOTKEY_FONT_UP = 3
 HOTKEY_FONT_DOWN = 4
 HOTKEY_DELAY_DOWN = 5
 HOTKEY_DELAY_UP = 6
+HOTKEY_LINE_DELAY_DOWN = 7
+HOTKEY_LINE_DELAY_UP = 8
 
 HOTKEYS = {
     HOTKEY_TOGGLE: (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x4C),      # Ctrl+Alt+Shift+L
@@ -60,6 +67,8 @@ HOTKEYS = {
     HOTKEY_FONT_DOWN: (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x28),               # Ctrl+Alt+↓
     HOTKEY_DELAY_DOWN: (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x25),              # Ctrl+Alt+←
     HOTKEY_DELAY_UP: (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x27),                # Ctrl+Alt+→
+    HOTKEY_LINE_DELAY_DOWN: (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x25),  # Ctrl+Alt+Shift+←
+    HOTKEY_LINE_DELAY_UP: (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x27),    # Ctrl+Alt+Shift+→
 }
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -295,6 +304,8 @@ class Controller:
         self._lyric_state = "none"     # none | loading | ok | fail
         self._lyrics: Lyrics | None = None
         self._lyric_key: tuple | None = None      # (rid, 歌名)：换歌元数据补全时不重复加载同一首
+        self._line_idx: int | None = None         # 当前显示的歌词句下标（每句延迟修正用）
+        self._last_settings_line_idx: int | None = -2
         # 后台取歌词结果只保留一份，用锁交接，避免历史结果/旧歌词常驻内存
         self._pending_lock = threading.Lock()
         self._pending_lyric: tuple[tuple, FetchResult, dict] | None = None
@@ -479,12 +490,154 @@ class Controller:
                 self.settings_dialog.refresh()
 
     def adjust_delay(self, delta: float) -> None:
+        """全局歌词延迟：正数 = 歌词整体晚出现，负数 = 歌词整体提前。"""
         lo, hi = LIMITS["delay"]
         v = round(max(lo, min(hi, float(self.cfg.get("delay", 0.0)) + float(delta))), 1)
         self.update_config(delay=v)
         self._show_osd(f"歌词延迟 {v:+.1f} s")
         if self._settings_visible():
             self.settings_dialog.refresh()
+
+    # ---------------- 单句延迟修正（按歌曲保存） ----------------
+    def _song_delay_key(self, track: dict | None) -> str | None:
+        if not track:
+            return None
+        rid = track.get("rid")
+        if rid:
+            try:
+                return f"rid:{int(rid)}"
+            except (TypeError, ValueError):
+                pass
+        name = str(track.get("name") or "").strip().lower()
+        artist = str(track.get("artist") or "").strip().lower()
+        if not name:
+            return None
+        return f"meta:{name}|{artist}"
+
+    def _song_line_delay_map(self, song_key: str | None) -> dict:
+        if not song_key:
+            return {}
+        maps = self.cfg.get("line_delays")
+        if not isinstance(maps, dict):
+            return {}
+        m = maps.get(song_key)
+        return m if isinstance(m, dict) else {}
+
+    def _apply_song_line_delays(self, song_key: str | None = None) -> None:
+        lyr = self._lyrics
+        if lyr is None:
+            return
+        if song_key is None:
+            song_key = self._song_delay_key(self.tracker.track)
+        try:
+            lyr.apply_offsets(self._song_line_delay_map(song_key), limit=LINE_DELAY_LIMIT)
+        except Exception:
+            logger.exception("apply line delays failed")
+
+    def current_line_delay_info(self) -> dict:
+        """返回当前显示歌词句的文本与单句延迟（供设置窗口显示）。"""
+        lyr = self._lyrics
+        idx = self._line_idx
+        track = self.tracker.track
+        if lyr is None or idx is None or idx < 0 or idx >= len(lyr.lines) or not track:
+            return {"available": False, "text": "", "delay": 0.0}
+        ln = lyr.lines[idx]
+        lkey = line_key_for(lyr.lines, idx)
+        smap = self._song_line_delay_map(self._song_delay_key(track))
+        try:
+            delay = float(smap.get(lkey, ln.offset) or 0.0)
+        except (TypeError, ValueError):
+            delay = 0.0
+        return {"available": True, "text": ln.text, "delay": round(delay, 2)}
+
+    def _refresh_line_delay_settings(self) -> None:
+        dlg = self.settings_dialog
+        if dlg is None:
+            return
+        try:
+            if dlg.isVisible():
+                dlg.refresh_line_delay()
+        except RuntimeError:
+            self.settings_dialog = None
+        except Exception:
+            pass
+
+    def adjust_line_delay(self, delta: float) -> None:
+        """微调当前显示的这一句歌词延迟（正数=本句晚出现），按歌曲自动保存。"""
+        lyr = self._lyrics
+        idx = self._line_idx
+        track = self.tracker.track
+        if lyr is None or idx is None or idx < 0 or idx >= len(lyr.lines) or not track:
+            self._show_osd("当前没有可调的歌词句")
+            self._refresh_line_delay_settings()
+            return
+        song_key = self._song_delay_key(track)
+        if not song_key:
+            self._show_osd("当前没有可调的歌词句")
+            return
+        lines = lyr.lines
+        ln = lines[idx]
+        lkey = line_key_for(lines, idx)
+        maps = self.cfg.get("line_delays")
+        if not isinstance(maps, dict):
+            maps = {}
+            self.cfg["line_delays"] = maps
+        smap = maps.get(song_key)
+        if not isinstance(smap, dict):
+            smap = {}
+        try:
+            cur = float(smap.get(lkey, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            cur = 0.0
+        new_off = max(-LINE_DELAY_LIMIT, min(LINE_DELAY_LIMIT, round(cur + float(delta), 2)))
+        new_eff = ln.t + new_off
+        # 不越过相邻句，保证按顺序翻句
+        if idx > 0:
+            prev_eff = lines[idx - 1].start
+            if new_eff < prev_eff + 0.05:
+                new_eff = prev_eff + 0.05
+        if idx + 1 < len(lines):
+            next_eff = lines[idx + 1].start
+            if new_eff > next_eff - 0.05:
+                new_eff = next_eff - 0.05
+        new_off = round(max(-LINE_DELAY_LIMIT, min(LINE_DELAY_LIMIT, new_eff - ln.t)), 2)
+        if abs(new_off) < 0.005:
+            new_off = 0.0
+        if abs(new_off - cur) > 1e-6:
+            if new_off == 0.0:
+                smap.pop(lkey, None)
+            else:
+                smap[lkey] = new_off
+            if smap:
+                maps[song_key] = smap
+            else:
+                maps.pop(song_key, None)
+            save_config(self.cfg)
+            self._apply_song_line_delays(song_key)
+        self._show_osd(f"本句延迟 {new_off:+.1f} s")
+        self._refresh_line_delay_settings()
+
+    def reset_line_delay(self) -> None:
+        """把当前句的手动延迟修正恢复为 0。"""
+        lyr = self._lyrics
+        idx = self._line_idx
+        track = self.tracker.track
+        if lyr is None or idx is None or idx < 0 or idx >= len(lyr.lines) or not track:
+            self._show_osd("当前没有可调的歌词句")
+            self._refresh_line_delay_settings()
+            return
+        song_key = self._song_delay_key(track)
+        lkey = line_key_for(lyr.lines, idx)
+        maps = self.cfg.get("line_delays")
+        if isinstance(maps, dict):
+            smap = maps.get(song_key) if song_key else None
+            if isinstance(smap, dict) and smap.pop(lkey, None) is not None:
+                if not smap:
+                    maps.pop(song_key, None)
+                save_config(self.cfg)
+                self._apply_song_line_delays(song_key)
+        self._show_osd("本句延迟 +0.0 s")
+        self._refresh_line_delay_settings()
 
     def _show_osd(self, text: str) -> None:
         self._osd_text = text
@@ -509,6 +662,7 @@ class Controller:
         self.window.raise_()
         self._sync_autostart_registry()
         self._sync_watchdog()
+        self._apply_song_line_delays()
         self._refresh_settings()
 
     # ---------------- 开机自启、启动时打开波点、跟随波点启停 ----------------
@@ -735,6 +889,10 @@ class Controller:
             self.adjust_delay(-0.1)
         elif hid == HOTKEY_DELAY_UP:
             self.adjust_delay(0.1)
+        elif hid == HOTKEY_LINE_DELAY_DOWN:
+            self.adjust_line_delay(-0.1)
+        elif hid == HOTKEY_LINE_DELAY_UP:
+            self.adjust_line_delay(0.1)
 
     # ---------------- 单实例 IPC ----------------
     def _on_ipc(self) -> None:
@@ -858,6 +1016,8 @@ class Controller:
                     self._lyric_key = key
                     self._pending_lyric = None
                 self._lyrics = None
+                self._line_idx = None
+                self._last_settings_line_idx = -2
                 self._cache_deleted_key = None
                 self._cache_live_seen = False
                 if key is not None:
@@ -876,12 +1036,18 @@ class Controller:
             if res.status == "ok" and res.lyrics is not None:
                 self._lyrics = res.lyrics
                 self._lyric_state = "ok"
+                # 应用这首歌之前保存的单句延迟修正
+                self._apply_song_line_delays(self._song_delay_key(track))
             else:
                 self._lyric_state = "fail"
 
         raw_pos = tr.position()
         delay = float(self.cfg.get("delay", 0.0))
-        pos = raw_pos + delay
+        # 蓝牙耳机/音箱（A2DP）从电脑到耳朵还有约 0.22s 无线输出延迟，自动补偿；
+        # 检测到换回有线/内置扬声器时自动取消补偿。
+        bt_delay = BT_OUTPUT_DELAY if is_bluetooth_output() else 0.0
+        # 正数 delay = 歌词整体晚出现（把歌词时间线整体后移）
+        lyric_pos = raw_pos - delay - bt_delay
 
         # 缓存清理：放完当前歌（或波点关闭）立即删除该歌缓存
         if key is not None:
@@ -908,6 +1074,7 @@ class Controller:
         cur_line_pos = None
         cur_line_span = None       # 当前句到下一句之间的实际停留秒数（用于快节奏缩短切换动画）
         song_prog = None
+        line_idx: int | None = None
 
         if not alive:
             cur = "波点音乐未在播放"
@@ -924,13 +1091,14 @@ class Controller:
             nxt = (artist + " · " if artist else "") + "暂无歌词"
         else:
             lyr = self._lyrics
-            idx = lyr.index_at(pos)
+            idx = lyr.index_at(lyric_pos)
             if idx < 0:
                 cur = "♪"
                 first = lyr.lines[0]
                 nxt = first.text
                 nxt_sub = first.sub
             else:
+                line_idx = idx
                 ln = lyr.lines[idx]
                 cur = ln.text
                 cur_sub = ln.sub
@@ -938,19 +1106,20 @@ class Controller:
                     nx = lyr.lines[idx + 1]
                     nxt = nx.text
                     nxt_sub = nx.sub
-                    span = nx.t - ln.t
+                    span = max(0.3, nx.start - ln.start)
                 else:
                     nxt = ""
                     nxt_sub = ""
-                    span = ln.end - ln.t
+                    span = max(0.3, ln.end - ln.start)
                 if span and span > 0.08:
                     cur_line_span = float(span)
-                sweep = ln.sweep_at(pos)
+                sweep = ln.sweep_at(lyric_pos)
                 if ln.marks:
                     cur_marks = ln.marks
-                    cur_line_pos = max(0.0, pos - ln.t)
+                    cur_line_pos = max(0.0, lyric_pos - ln.start)
             dur = float(track.get("duration") or 0)
-            song_prog = max(0.0, min(1.0, pos / dur)) if dur > 0 else 0.0
+            song_prog = max(0.0, min(1.0, raw_pos / dur)) if dur > 0 else 0.0
+        self._line_idx = line_idx
 
         if self._osd_text and time.monotonic() < self._osd_until:
             nxt = self._osd_text
@@ -961,7 +1130,12 @@ class Controller:
         if song_prog is None and alive and track:
             dur = float(track.get("duration") or 0)
             if dur > 0:
-                song_prog = max(0.0, min(1.0, pos / dur))
+                song_prog = max(0.0, min(1.0, raw_pos / dur))
+
+        # 当前显示的歌词句变化时，刷新设置窗口里的“本句延迟”
+        if self._line_idx != self._last_settings_line_idx:
+            self._last_settings_line_idx = self._line_idx
+            self._refresh_line_delay_settings()
 
         # 自动隐藏逻辑
         want_visible = self.user_visible and (alive or not self.cfg.get("auto_hide_idle", False))

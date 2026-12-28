@@ -201,10 +201,43 @@ class SettingsDialog(QDialog):
         btn_zero.clicked.connect(self._zero_delay)
         row.addWidget(btn_zero)
         lay.addLayout(row)
-        hint = QLabel("歌词比声音慢 → 往右调大；歌词比声音快 → 往左调小。快捷键 Ctrl+Alt+← / → 可微调。")
+        hint = QLabel("歌词延迟：正数让歌词整体晚出现。歌词比声音快（跑在前面）→ 往右调大；歌词比声音慢（落后）→ 往左调小。快捷键 Ctrl+Alt+← / →。使用蓝牙耳机/音箱时会自动额外补偿约 0.22 秒无线延迟。")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        lbl_line = QLabel("本句延迟")
+        lbl_line.setFixedWidth(64)
+        row.addWidget(lbl_line)
+        self.btn_line_minus = QPushButton("− 0.1s")
+        self.btn_line_minus.setFixedHeight(30)
+        self.btn_line_minus.clicked.connect(lambda: self.ctl.adjust_line_delay(-0.1))
+        row.addWidget(self.btn_line_minus)
+        self.lb_line_delay = QLabel("+0.0 s")
+        self.lb_line_delay.setFixedWidth(58)
+        self.lb_line_delay.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.lb_line_delay)
+        self.btn_line_plus = QPushButton("+ 0.1s")
+        self.btn_line_plus.setFixedHeight(30)
+        self.btn_line_plus.clicked.connect(lambda: self.ctl.adjust_line_delay(0.1))
+        row.addWidget(self.btn_line_plus)
+        self.btn_line_zero = QPushButton("归零")
+        self.btn_line_zero.setObjectName("ghost")
+        self.btn_line_zero.setFixedHeight(30)
+        self.btn_line_zero.clicked.connect(self.ctl.reset_line_delay)
+        row.addWidget(self.btn_line_zero)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.lb_line_text = QLabel("当前没有正在显示的歌词句")
+        self.lb_line_text.setObjectName("hint")
+        self.lb_line_text.setWordWrap(True)
+        lay.addWidget(self.lb_line_text)
+        hint_line = QLabel("只调整正在显示的这一句（正数=这句晚出现，负数=提前），按歌曲自动保存；快捷键 Ctrl+Alt+Shift+← / →。")
+        hint_line.setObjectName("hint")
+        hint_line.setWordWrap(True)
+        lay.addWidget(hint_line)
         root.addWidget(sec)
 
         # ---------- 窗口 ----------
@@ -218,7 +251,7 @@ class SettingsDialog(QDialog):
         btn_pos.clicked.connect(self._reset_pos)
         row.addWidget(btn_pos)
         lay.addLayout(row)
-        hint2 = QLabel("快捷键：Ctrl+Alt+Shift+L 显示/隐藏　Ctrl+Alt+Shift+O 设置　Ctrl+Alt+↑/↓ 字号")
+        hint2 = QLabel("快捷键：Ctrl+Alt+Shift+L 显示/隐藏　Ctrl+Alt+Shift+O 设置　Ctrl+Alt+↑/↓ 字号　Ctrl+Alt+Shift+←/→ 本句延迟")
         hint2.setObjectName("hint")
         hint2.setWordWrap(True)
         lay.addWidget(hint2)
@@ -432,6 +465,28 @@ class SettingsDialog(QDialog):
             self.cb_follow.setChecked(bool(cfg.get("follow_bodian", True)))
         finally:
             self._loading = False
+        self.refresh_line_delay()
+
+    def refresh_line_delay(self) -> None:
+        """刷新“本句延迟”的数值和当前歌词句（由主循环在切句时调用）。"""
+        try:
+            info = self.ctl.current_line_delay_info()
+        except Exception:
+            info = {"available": False, "text": "", "delay": 0.0}
+        avail = bool(info.get("available"))
+        try:
+            delay = float(info.get("delay", 0.0))
+        except (TypeError, ValueError):
+            delay = 0.0
+        self.lb_line_delay.setText(f"{delay:+.1f} s")
+        txt = str(info.get("text") or "")
+        if avail and txt:
+            shown = txt if len(txt) <= 22 else txt[:22] + "…"
+            self.lb_line_text.setText(f"当前句：{shown}")
+        else:
+            self.lb_line_text.setText("当前没有正在显示的歌词句")
+        for b in (self.btn_line_minus, self.btn_line_plus, self.btn_line_zero):
+            b.setEnabled(avail)
 
     def showEvent(self, event):
         self.refresh()
